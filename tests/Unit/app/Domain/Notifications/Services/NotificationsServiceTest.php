@@ -127,4 +127,48 @@ class NotificationsServiceTest extends TestCase
         $this->assertTrue($service->markRead(5));
         $this->assertSame(5, $calledWith);
     }
+
+    public function test_a_batch_mention_is_one_notice_for_active_people_about_no_single_to_do(): void
+    {
+        $added = [];
+        $mailed = [];
+        $repository = $this->make(NotificationRepository::class, [
+            'addNotifications' => function (array $notifications) use (&$added) {
+                array_push($added, ...$notifications);
+
+                return true;
+            },
+        ]);
+        $users = $this->make(UserRepository::class, [
+            'getUser' => fn ($id) => match ((int) $id) {
+                // Some installs store the status in upper case.
+                8 => ['id' => 8, 'status' => 'A', 'username' => 'eve@example.com'],
+                9 => ['id' => 9, 'status' => 'i', 'username' => 'gone@example.com'],
+                default => false,
+            },
+        ]);
+        app()->instance(\Leantime\Core\Mailer::class, $this->make(\Leantime\Core\Mailer::class, [
+            'setContext' => fn () => null,
+            'setSubject' => fn () => null,
+            'setHtml' => fn () => null,
+            'sendMail' => function (array $to) use (&$mailed) {
+                $mailed[] = $to;
+
+                return true;
+            },
+        ]));
+        $service = new Notifications($repository, $users, $this->make(LanguageCore::class, ['__' => fn ($key) => $key]));
+
+        $service->notifyBatchMention(8, 'Ada mentioned you in 3 imported to-dos in Website.', 'http://localhost/projects/changeCurrentProject/9', 1, 9, [21, 22, 23]);
+        $service->notifyBatchMention(9, 'Ada mentioned you in 1 imported to-do in Website.', 'http://localhost/projects/changeCurrentProject/9', 1, 9, [24]);
+
+        $this->assertCount(4, $added, 'only active people: the notice and a record per to-do');
+        $this->assertSame([8, 'mention', 'tickets', null, '0'], [$added[0]['userId'], $added[0]['type'], $added[0]['module'], $added[0]['moduleId'], $added[0]['read']]);
+        $this->assertSame('Ada mentioned you in 3 imported to-dos in Website.', $added[0]['message']);
+        $records = array_slice($added, 1);
+        $this->assertSame([21, 22, 23], array_column($records, 'moduleId'), 'the next import or edit finds these');
+        $this->assertSame([NotificationRepository::MENTION_RECORD], array_values(array_unique(array_column($records, 'type'))));
+        $this->assertSame(['1'], array_values(array_unique(array_column($records, 'read'))), 'read from the start: not news');
+        $this->assertSame([['eve@example.com']], $mailed, 'one email for the batch');
+    }
 }
